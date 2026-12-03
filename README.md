@@ -92,3 +92,17 @@ serialized test requests; they do not use a real Vercel Blob store or hosted
 Postgres, or exercise a real distributed advisory lock. Test those on staging,
 including a 12-player registration, concurrent issuance, private evidence,
 replacement, staff revocation and cleanup, before launch.
+
+## Optional Hostinger MySQL (Vercel remains the host)
+
+Use a fresh MySQL database or explicitly migrate existing data: the old PHP
+schema and encrypted payload formats are not interchangeable. In phpMyAdmin,
+select the target database and import `schema-mysql.sql`. Verify all 15 tables
+and the live_revision seed row. Set DB_ENGINE=mysql, DB_HOST, DB_PORT, DB_NAME,
+DB_USER, DB_PASSWORD. The MySQL adapter requires verified TLS; if Hostinger
+uses a private CA, supply its trusted PEM certificate in DB_SSL_CA. Do not
+disable TLS checking. Allowlist the Vercel outbound IPs in Hostinger; do not
+enable unrestricted remote access for sensitive data. Keep the current
+encryption key and private Blob settings. PostgreSQL remains the default.
+The database must be reachable before switching DB_ENGINE. This option
+has not been tested against your live Hostinger database.

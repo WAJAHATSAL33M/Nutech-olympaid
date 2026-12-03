@@ -1,0 +1,6 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {adapter,begin,rate} from '../lib/mysql.js';
+const mock=()=>{const calls=[];const c={calls,async execute(sql,args){calls.push([sql,args]);return [[{attempts:3,revision:1}]]},async beginTransaction(){calls.push('begin')},async commit(){calls.push('commit')},async rollback(){calls.push('rollback')},release(){calls.push('release')}};return c};
+test('mysql adapter uses bound params and converts only known upserts',async()=>{const c=mock(),db=adapter(c);assert.equal((await db.prepare('SELECT * FROM sports WHERE name=?').bind('Cricket').first()).revision,1);await db.prepare('INSERT INTO settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').bind('paymentMethod','HBL').run();assert.match(c.calls[1][0],/ON DUPLICATE KEY UPDATE value=VALUES\(value\)/);assert.deepEqual(c.calls[1][1],['paymentMethod','HBL']);await begin(c);assert.match(c.calls.at(-1)[0],/FOR UPDATE/)});
+test('mysql rate limit uses independent atomic transaction',async()=>{const c=mock();assert.equal((await rate({getConnection:async()=>c},'bucket',100,60)).attempts,3);assert.deepEqual(c.calls[1][1],['bucket',160,100,100]);assert.deepEqual(c.calls.slice(-2),['commit','release'])});
