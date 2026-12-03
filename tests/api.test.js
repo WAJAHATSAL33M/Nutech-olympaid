@@ -1,0 +1,81 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+import fs from 'node:fs';
+import sharp from 'sharp';
+import {handle} from '../lib/api.js';
+const origin='https://nutecholympiad.com';
+const photo='data:image/png;base64,'+(await sharp({create:{width:16,height:16,channels:3,background:'white'}}).png().toBuffer()).toString('base64');
+async function fixture(){
+ const sql=new PGlite();await sql.exec(fs.readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));await sql.exec(fs.readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+ const db={withSession(){return this},prepare(sqlText){let i=0;const text=sqlText.replace(/\?/g,()=>'$'+(++i));return {bind(...a){return {first:async()=>(await sql.query(text,a)).rows[0]||null,all:async()=>({results:(await sql.query(text,a)).rows}),run:async()=>sql.query(text,a)}}}},async batch(stmts){for(const s of stmts)await s.run()}};
+ const objects=new Map(),limits=new Map(),env={DB:db,APP_ORIGIN:origin,ENCRYPTION_KEY:'a'.repeat(64),SETUP_TOKEN:'b'.repeat(64),EVIDENCE:{async put(k,v){objects.set(k,v)},async get(k){const v=objects.get(k);return v&&{arrayBuffer:async()=>v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength)}},async delete(k){objects.delete(k)}},rate:async id=>{const attempts=(limits.get(id)||0)+1;limits.set(id,attempts);return {attempts}},rateGlobal:async()=>{}};
+ let tail=Promise.resolve();
+ const call=async(path,data,cookie='',expect=200,ip='127.0.0.1')=>{const execute=async()=>{const write=data!==undefined;if(write)await sql.exec('BEGIN');let res;try{res=await handle(new Request(origin+path,{method:write?'POST':'GET',headers:{'Content-Type':'application/json','Origin':origin,'Cookie':cookie,'x-vercel-forwarded-for':ip},body:write?JSON.stringify(data):undefined}),env,write);if(write)await sql.exec(res.ok?'COMMIT':'ROLLBACK')}catch(e){if(write)await sql.exec('ROLLBACK');throw e}
+ const isImage=res.headers.get('content-type')?.startsWith('image/'),j=isImage?new Uint8Array(await res.arrayBuffer()):await res.json();assert.equal(res.status,expect,JSON.stringify(j));return {j,cookie:res.headers.get('set-cookie')?.split(';')[0]}};const job=tail.then(execute);tail=job.catch(()=>{});return job};
+ return {call,sql,objects,upload:async(purpose)=>(await call('/api/upload',{image:photo,purpose},'',201)).j.token}
+}
+test('V7 registration, access control, capacity, replacement, pass issuance, tracking and directory',async()=>{
+ const {call,objects,upload,sql}=await fixture(),pw='A-Strong-Password-123';
+ const config=(await call('/api/config')).j;assert.equal(config.sports.length,28);
+ await call('/api/staff',undefined,'',401);
+ await call('/api/setup',{username:'admin',password:pw,setup_token:'b'.repeat(64)},'',201);
+ await call('/api/setup',{username:'admin2',password:pw,setup_token:'b'.repeat(64)},'',409);
+ const {cookie:admin}=await call('/api/login',{username:'admin',password:pw});
+ await call('/api/action',{action:'settings',method:'HBL',number:'123456',title:'Test account',concertFee:'2500'},admin);
+ assert.equal((await call('/api/config')).j.settings.paymentMethod,'HBL');
+ await call('/directory.php',{action:'add',name:'Example University'},admin);
+ assert.ok((await call('/directory.php')).j.universities.some(x=>x.name==='Example University'));
+ await call('/api/ambassador-apply',{name:'Ambassador',university:'Example University',cnic:'1234567890123',contact:'03001234567'},'',201);
+ const amb=(await call('/api/staff',undefined,admin)).j.ambassadors[0];await call('/api/action',{action:'ambassador-status',code:amb.code,status:'Active'},admin);
+ assert.equal((await call('/directory.php')).j.ambassadors.length,1);
+ await call('/api/action',{action:'staff',username:'finance',role:'Finance Officer',password:pw},admin);
+ await call('/api/action',{action:'staff',username:'verify',role:'Verification Officer',password:pw},admin);
+ await call('/api/action',{action:'staff',username:'card',role:'Card Issuance Officer',password:pw},admin);
+ const {cookie:finance}=await call('/api/login',{username:'finance',password:pw});
+ const {cookie:verify}=await call('/api/login',{username:'verify',password:pw});
+ const {cookie:card}=await call('/api/login',{username:'card',password:pw});
+ const data={team:{name:'Titans',university:'Example University'},sport:'Arm Wrestling',expectedFee:1000,players:[{name:'Test Player',cnic:'12345-6789012-3',phone:'03001234567',photo:await upload('player')}],transaction:'test-001',receipt:await upload('receipt'),consent:true,ref:amb.code};
+ const {j:r}=await call('/api/register',data,'',201);const playerId=r.registration.players[0].id;
+ assert.equal(objects.size,2);
+ await call('/api/register',data,'',409);
+ await call('/api/register',{...data,sport:'Deadlift',expectedFee:800,transaction:'test-002'},'',400);
+ await call('/api/register',{...data,players:[{...data.players[0],photo:await upload('player')}],receipt:await upload('receipt'),sport:'Deadlift',expectedFee:800,transaction:'test-002'},'',201);
+ const lookup=(await call('/api/status-lookup',{name:'Test Player',cnic:data.players[0].cnic})).j;assert.equal(lookup.registrations.length,2);
+ assert.equal((await call('/api/team-lookup',{cnic:data.players[0].cnic},verify)).j.matches.length,2);
+ const fp=(await call('/api/staff',undefined,finance)).j.registrations.find(x=>x.id===r.id).players[0];assert.equal(fp.cnic,'XXXXX-XXXXXXX-X');
+ await call('/api/evidence?type=receipt&id='+r.id,undefined,card,403);
+ assert.ok((await call('/api/evidence?type=receipt&id='+r.id,undefined,finance)).j.length>10);
+ await call('/api/action',{action:'payment',regId:r.id,status:'Verified'},card,403);
+ await call('/api/action',{action:'payment',regId:r.id,status:'Verified'},finance);
+ await call('/api/action',{action:'verify',regId:r.id,playerId,checks:[true,true,true]},verify);
+ await call('/api/action',{action:'flag',regId:r.id,playerId,category:'Identity',description:'Test issue'},verify);
+ await call('/api/action',{action:'issue',regId:r.id,playerId,serial:'CARD-1'},card,409);
+ const issue=(await call('/api/staff',undefined,admin)).j.issues[0];
+ await call('/api/action',{action:'resolve',id:issue.id,resolution:'Resolved'},admin);
+ const results=await Promise.allSettled([call('/api/action',{action:'issue',regId:r.id,playerId,serial:'CARD-1'},card),call('/api/action',{action:'issue',regId:r.id,playerId,serial:'CARD-2'},card,409)]);assert.equal(results.filter(x=>x.status==='fulfilled').length,2);
+ const track=(await call('/api/track',{id:r.id,key:r.key})).j;assert.equal(track.players[0].serial,'Issued');assert.equal(track.players[0].cnic,undefined);
+ await call('/api/track',{id:r.id,key:'wrong'},'',404);
+ await call('/api/action',{action:'staff-status',username:'card',active:false},admin);
+ await call('/api/staff',undefined,card,401);
+ assert.equal((await sql.query('SELECT COUNT(*)::int AS count FROM evidence_uploads')).rows[0].count,0);await sql.close();
+});
+
+test('twelve-player upload, replacement token, capacity and duplicate CNIC in same sport',async()=>{
+ const {call,upload,sql}=await fixture();const pw='Strong-Password-123';
+ await call('/api/setup',{username:'admin',password:pw,setup_token:'b'.repeat(64)},'',201);
+ const {cookie:admin}=await call('/api/login',{username:'admin',password:pw});
+ await call('/api/action',{action:'settings',method:'HBL',number:'123',title:'Example'},admin);
+ await call('/api/action',{action:'sport',name:'Cricket',players:12,capacity:1,fee:4000,open:true},admin);
+ const players=[];for(let i=0;i<12;i++)players.push({name:'Player '+i,cnic:String(1234567890100+i),phone:'03001234567',photo:await upload('player')});
+ const receipt=await upload('receipt'),data={team:{name:'Cricket Test',university:'NUTECH'},sport:'Cricket',expectedFee:4000,players,receipt,transaction:'cricket-1',consent:true};
+ const {j:r}=await call('/api/register',data,'',201);assert.equal(r.registration.players.length,12);
+ await call('/api/register',{...data,team:{...data.team,name:'Another team'},transaction:'two'},'',409);
+ const p=r.registration.players[0],replacement={name:'Replacement',cnic:'9999999999999',phone:'03001234567',photo:await upload('replacement')};
+ const {j:req}=await call('/api/replacement',{id:r.id,key:r.key,playerId:p.id,reason:'Unavailable',player:replacement},'',201);
+ await call('/api/action',{action:'replacement',id:req.id,status:'Approved'},admin);
+ const tracked=(await call('/api/track',{id:r.id,key:r.key})).j;assert.ok(tracked.players.some(p=>p.name==='Replacement'));assert.equal(tracked.players.length,12);
+ assert.equal((await sql.query('SELECT COUNT(*)::int AS count FROM evidence_uploads')).rows[0].count,0);
+ await call('/api/upload',{image:'data:image/png;base64,AAAA',purpose:'player'},'',400);
+ await sql.close();
+});

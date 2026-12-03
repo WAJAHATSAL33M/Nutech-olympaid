@@ -1,0 +1,47 @@
+// Lightweight rendering/checks without a running PHP database.
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const base=path.join(__dirname,'..','public');
+const app={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){}};
+const ctx=vm.createContext({console,document:{querySelector:()=>app,querySelectorAll:()=>[],addEventListener(){}},window:{scrollTo(){}},location:{search:'',origin:'https://example.test',hash:''},URLSearchParams,setInterval(){},setTimeout(){},navigator:{},confirm:()=>true});
+for(const f of ['app.js','enhancements.js','arena.js','art-painting.js','polish.js','directory.js','team-dialogs.js'])vm.runInContext(fs.readFileSync(path.join(base,f),'utf8'),ctx,{filename:f});
+const evalJS=s=>vm.runInContext(s,ctx);
+evalJS("sports.splice(0,sports.length,Object.assign(['🎮','PUBG',4,3200],{open:true}),Object.assign(['🎨','Art Competition',1,null],{open:false}));configReady=true");
+let html=evalJS('arenaGrid(false)');assert.match(html,/100,000/);assert.match(html,/Art Competition/);assert.match(html,/Coming soon/);assert.match(html,/3200|3,200/);
+evalJS("staffData={user:{username:'desk',role:'Card Issuance Officer'},registrations:[{id:'REG-X',team:{name:'Team A',university:'Campus'},sport:'PUBG',payment:'Verified',players:[{id:'abc',name:'Player A',verified:true,serial:null,blocked:false},{id:'def',name:'Player B',verified:true,serial:null,blocked:true}]}],issues:[],sports:[],settings:{},staff:[],logs:[]};section='Pass issuance';deskFilter='ready';role='Card Issuance Officer'");
+html=evalJS('deskQueue()');assert.match(html,/Player A/);assert.doesNotMatch(html,/Player B/);assert.match(html,/Blocked/);
+html=evalJS("deskState(staffData.registrations[0],staffData.registrations[0].players[1])");assert.equal(html,'blocked');
+evalJS('dash()');assert.match(app.innerHTML,/Record pass issuance/);assert.match(app.innerHTML,/No blocking issue or replacement/);
+evalJS("selectedPlayer='def';dash()");assert.match(app.innerHTML,/Not eligible/);assert.match(app.innerHTML,/disabled/);
+console.log('PASS: grouped catalogue, prizes, closed art, pass queue, blocking and desk rendering');
+evalJS("chosen=0;stage=0;wizard()");
+assert.match(app.innerHTML,/id="selection-summary"/);
+assert.match(app.innerHTML,/id="mobile-register-bar"/);
+assert.equal((app.innerHTML.match(/class="registration-next"/g)||[]).length,3);
+assert.match(evalJS('selectionSummary(sports[0])'),/PUBG/);
+assert.match(evalJS('selectionSummary(sports[1])'),/disabled/);
+assert.match(evalJS('arenaGrid(true)'),/E-gaming/);
+console.log('PASS: sticky summary, mobile and bottom Continue buttons, e-gaming group, disabled closed event');
+evalJS('ambassadorApply()');assert.match(app.innerHTML,/name="cnic" type="tel"/);assert.match(app.innerHTML,/name="contact" type="tel"/);
+const amb=evalJS("ambassadorPanel({ambassadors:[{code:'TEST',name:'A',university:'Campus',cnicMasked:'•••••••••1234',contact:'03001234567',status:'Active'}],registrations:[]})");
+assert.match(amb,/CNIC \(masked\)/);assert.match(amb,/Update contact/);assert.match(amb,/03001234567/);
+console.log('PASS: ambassador public and admin fields, masked CNIC and update contact action');
+
+assert.equal(evalJS("cnicFormat('1234567890123')"),'12345-6789012-3');
+assert.equal(evalJS("phoneFormat('0300-123456789')"),'03001234567');
+evalJS("role='Super Admin';section='Overview';staffData.user.role='Super Admin';dash();dash();dash()");
+assert.equal(app.innerHTML.split(">Account</button>").length-1,1);
+assert.match(app.innerHTML,/Registration readiness/);
+evalJS("renderReplacement({team:{name:'Team A'},sport:'PUBG',id:'REG-X',players:[{id:'a',name:'Eligible',serial:null},{id:'b',name:'Issued',serial:'P1'},{id:'c',name:'Pending',replacementPending:true}]})");
+assert.match(app.innerHTML,/option value="a">Eligible/);assert.doesNotMatch(app.innerHTML,/option value="b"/);assert.doesNotMatch(app.innerHTML,/option value="c"/);
+evalJS("renderReplacement({team:{name:'Team A'},sport:'PUBG',id:'REG-X',players:[]})");assert.match(app.innerHTML,/No eligible players/);
+console.log('PASS: CNIC and phone masks, no duplicated Account, progress dashboard, eligible and empty replacement states');
+
+assert.equal(evalJS("eventGroup('Abstract Painting')"),'Art & Painting');
+evalJS("stage=1;chosen=0;wizard()");
+assert.match(app.innerHTML,/name="universitySelection"/);
+assert.match(app.innerHTML,/data-ambassador-directory/);
+assert.match(app.innerHTML,/Other university/);
+assert.match(evalJS("String(verifyAction)"),/Verify participant identity/);
+assert.match(evalJS("String(issueAction)"),/Confirm physical pass issuance/);
+assert.match(evalJS("String(resolveIssue)"),/Resolution details/);
+console.log('PASS: V7 art group, university and ambassador dropdown rendering, branded action handlers');
